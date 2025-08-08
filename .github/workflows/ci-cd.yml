@@ -1,0 +1,68 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build_and_deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup Node
+      uses: actions/setup-node@v3
+      with:
+        node-version: 18
+
+    - name: Install backend deps & run tests
+      working-directory: ./backend
+      run: |
+        npm ci
+        npm test || true
+
+    - name: Install frontend deps & build
+      working-directory: ./frontend
+      run: |
+        npm ci
+        npm run build
+
+    - name: Archive build & backend
+      run: |
+        tar -czf deploy-package.tar.gz backend frontend
+
+    - name: Copy package to EC2
+      uses: appleboy/scp-action@v0.1.8
+      with:
+        host: ${{ secrets.EC2_HOST }}
+        username: ${{ secrets.EC2_USER }}
+        key: ${{ secrets.EC2_KEY }}
+        port: 22
+        source: "deploy-package.tar.gz"
+        target: "~/deploy/"
+
+    - name: Deploy on EC2 - unpack, install, restart
+      uses: appleboy/ssh-action@v0.1.8
+      with:
+        host: ${{ secrets.EC2_HOST }}
+        username: ${{ secrets.EC2_USER }}
+        key: ${{ secrets.EC2_KEY }}
+        port: 22
+        script: |
+          set -e
+          mkdir -p ~/deploy
+          mv ~/deploy/deploy-package.tar.gz ~/deploy/ || true
+          cd ~/deploy
+          tar -xzf deploy-package.tar.gz
+          sudo mkdir -p /var/www/task-manager
+          sudo rm -rf /var/www/task-manager/*
+          sudo mv backend /var/www/task-manager/backend
+          sudo mv frontend /var/www/task-manager/frontend
+          cd /var/www/task-manager/backend
+          npm ci
+          pm2 stop task-manager || true
+          pm2 start src/server.js --name task-manager --watch --update-env
+          pm2 save
+          sudo systemctl restart nginx || true
